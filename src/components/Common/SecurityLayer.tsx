@@ -1,37 +1,24 @@
 'use client';
 
 import React, { useEffect, useState, useCallback } from 'react';
+import { usePathname } from 'next/navigation';
 
 const SecurityLayer: React.FC = () => {
+    const pathname = usePathname();
     const [isTampered, setIsTampered] = useState(false);
     const [isActive, setIsActive] = useState(false); // Default OFF
     const [userData, setUserData] = useState({ name: 'User', email: 'N/A', id: 'N/A', ip: '0.0.0.0' });
-    const [watermarkTime, setWatermarkTime] = useState(new Date().toLocaleTimeString());
+    const [watermarkTime, setWatermarkTime] = useState(''); // Initial empty to prevent hydration mismatch
+    const [isMounted, setIsMounted] = useState(false);
+    const lastFocusTime = React.useRef(Date.now());
 
-    const [lastFocusTime, setLastFocusTime] = useState(Date.now());
+    const isExemptPath = pathname?.startsWith('/admin') || pathname?.startsWith('/profile');
 
-    const triggerViolation = useCallback((reason: string) => {
-        if (!isActive) return; // Ignore if not active
-        console.error(`🚨 SECURITY VIOLATION: ${reason}`);
-        setIsTampered(true);
-        document.body.classList.add('security-locked', 'security-locked-blank');
-
-        // Pause all media
-        document.querySelectorAll('video, audio').forEach(m => {
-            try { (m as any).pause(); } catch (e) { }
-        });
-    }, [isActive]);
-
-    const fetchIP = async () => {
-        try {
-            const res = await fetch('https://api.ipify.org?format=json');
-            const data = await res.json();
-            setUserData(prev => ({ ...prev, ip: data.ip }));
-        } catch (e) { }
-    };
-
+    // 1. Mount & Initialization
     useEffect(() => {
-        // Init User Data
+        setIsMounted(true);
+
+        // Initial user data
         const user = JSON.parse(localStorage.getItem('efv_user') || '{}');
         setUserData(prev => ({
             ...prev,
@@ -39,9 +26,44 @@ const SecurityLayer: React.FC = () => {
             email: user.email || 'N/A',
             id: user._id || user.id || 'N/A'
         }));
+
+        // Fetch IP strictly once
+        const fetchIP = async () => {
+            try {
+                const res = await fetch('https://api.ipify.org?format=json');
+                if (res.ok) {
+                    const data = await res.json();
+                    setUserData(prev => ({ ...prev, ip: data.ip }));
+                }
+            } catch (e) { }
+        };
         fetchIP();
 
-        // Listen for activation events
+        // Always clear blur on mount
+        document.body.classList.remove('security-blur', 'security-locked', 'security-locked-blank');
+
+        const wmTimer = setInterval(() => {
+            setWatermarkTime(new Date().toLocaleTimeString());
+        }, 2000);
+
+        return () => clearInterval(wmTimer);
+    }, []);
+
+    const triggerViolation = useCallback((reason: string) => {
+        if (!isActive || isExemptPath) return;
+        console.error(`🚨 SECURITY VIOLATION: ${reason}`);
+        setIsTampered(true);
+        document.body.classList.add('security-locked', 'security-locked-blank');
+
+        document.querySelectorAll('video, audio').forEach(m => {
+            try { (m as any).pause(); } catch (e) { }
+        });
+    }, [isActive, isExemptPath]);
+
+    // 2. Security Event Listeners
+    useEffect(() => {
+        if (!isMounted) return;
+
         const handleEnable = () => {
             console.log("🛡️ REACT SECURITY: ENABLED");
             setIsActive(true);
@@ -53,17 +75,8 @@ const SecurityLayer: React.FC = () => {
             document.body.classList.remove('security-locked', 'security-blur');
         };
 
-        window.addEventListener('efv-enable-security', handleEnable);
-        window.addEventListener('efv-disable-security', handleDisable);
-
-        // Watermark interval
-        const wmTimer = setInterval(() => {
-            setWatermarkTime(new Date().toLocaleTimeString());
-        }, 2000);
-
-        // Visibility handling
         const handleVisibility = () => {
-            if (!isActive) return;
+            if (!isActive || isExemptPath) return;
             if (document.visibilityState === 'hidden') {
                 document.body.classList.add('security-blur');
             } else if (!isTampered) {
@@ -72,127 +85,74 @@ const SecurityLayer: React.FC = () => {
         };
 
         const handleBlur = () => {
-            if (!isActive) return;
-            setLastFocusTime(Date.now());
+            if (!isActive || isExemptPath) return;
+            lastFocusTime.current = Date.now();
             document.body.classList.add('security-blur');
         };
-        const handleFocus = () => {
-            if (!isActive) return;
-            const now = Date.now();
-            const gap = now - lastFocusTime;
 
-            if (gap < 800 && gap > 100) { // Slight buffer increase
+        const handleFocus = () => {
+            if (!isActive || isExemptPath) return;
+            const now = Date.now();
+            const gap = now - lastFocusTime.current;
+
+            if (gap < 800 && gap > 100) {
                 triggerViolation("Rapid Focus Loss/Return (Possible Snipping Tool)");
             }
 
             if (!isTampered) document.body.classList.remove('security-blur');
         };
 
-        // Interaction blocking
         const handleContextMenu = (e: MouseEvent) => {
             if (!isActive) return;
             e.preventDefault();
             triggerViolation("Right Click Attempted");
         };
+
         const handleCopy = (e: ClipboardEvent) => {
             if (!isActive) return;
             e.preventDefault();
             triggerViolation("Copy attempt");
         };
 
-        // Shortcuts
         const handleKeyDown = (e: KeyboardEvent) => {
             if (!isActive) return;
-
             const isInspect = (e.key === 'F12') ||
                 (e.ctrlKey && e.shiftKey && (e.key === 'I' || e.key === 'J' || e.key === 'C')) ||
                 (e.ctrlKey && e.key === 'u');
-
             const isPrint = (e.ctrlKey && e.key === 'p');
-
             const isPrintScreen = (e.key === 'PrintScreen');
             const isAltPrintScreen = (e.altKey && e.key === 'PrintScreen');
             const isWinSnippet = (e.metaKey && e.shiftKey && (e.key === 'S' || e.key === 'R' || e.key === 's' || e.key === 'r'));
 
-            if (isInspect) {
-                e.preventDefault();
-                triggerViolation("Inspection Tools Detected");
-            }
-
-            if (isPrint) {
-                e.preventDefault();
-                triggerViolation("Print Shortcut Detected");
-            }
-
+            if (isInspect) { e.preventDefault(); triggerViolation("Inspection Tools Detected"); }
+            if (isPrint) { e.preventDefault(); triggerViolation("Print Shortcut Detected"); }
             if (isPrintScreen || isAltPrintScreen || isWinSnippet) {
                 e.preventDefault();
-                document.body.classList.add('security-blur'); // Instant blanking
+                document.body.classList.add('security-blur');
                 triggerViolation(`Screen Capture Shortcut Detected (${e.key})`);
             }
         };
 
-        // Screen Capture API Monitoring
-        if (navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia) {
-            const originalGetDisplayMedia = navigator.mediaDevices.getDisplayMedia.bind(navigator.mediaDevices);
-            navigator.mediaDevices.getDisplayMedia = (constraints) => {
-                if (isActive) {
-                    triggerViolation("Unauthorized screen capture request");
-                    return Promise.reject(new Error("Security Policy Violation"));
-                }
-                return originalGetDisplayMedia(constraints);
-            };
-        }
-
-        // Mouse detection
-        const handleMouseLeave = () => {
-            if (!isActive) return;
-            triggerViolation("Cursor Left Window Boundary");
-        };
-
-        // Resize detection
-        let lastSize = { w: window.innerWidth, h: window.innerHeight };
-        const handleResize = () => {
-            if (!isActive) return;
-            const dw = Math.abs(window.innerWidth - lastSize.w);
-            const dh = Math.abs(window.innerHeight - lastSize.h);
-            if (dw > 5 || dh > 5) {
-                triggerViolation("Window Size Tampered");
-                lastSize = { w: window.innerWidth, h: window.innerHeight };
-            }
-        };
-
-        // Aggressive Polling
-        const pollingTimer = setInterval(() => {
-            if (isActive && !document.hasFocus() && !isTampered) {
-                triggerViolation("Focus Polling (Lost)");
-            }
-        }, 50);
-
-        // Event listeners
+        window.addEventListener('efv-enable-security', handleEnable);
+        window.addEventListener('efv-disable-security', handleDisable);
         window.addEventListener('visibilitychange', handleVisibility);
         window.addEventListener('blur', handleBlur);
         window.addEventListener('focus', handleFocus);
-        window.addEventListener('mouseleave', handleMouseLeave);
-        window.addEventListener('resize', handleResize);
         window.addEventListener('contextmenu', handleContextMenu);
         document.addEventListener('copy', handleCopy);
         window.addEventListener('keydown', handleKeyDown);
 
         return () => {
-            clearInterval(wmTimer);
-            clearInterval(pollingTimer);
             window.removeEventListener('efv-enable-security', handleEnable);
             window.removeEventListener('efv-disable-security', handleDisable);
             window.removeEventListener('visibilitychange', handleVisibility);
             window.removeEventListener('blur', handleBlur);
             window.removeEventListener('focus', handleFocus);
-            window.removeEventListener('mouseleave', handleMouseLeave);
-            window.removeEventListener('resize', handleResize);
             window.removeEventListener('contextmenu', handleContextMenu);
             document.removeEventListener('copy', handleCopy);
             window.removeEventListener('keydown', handleKeyDown);
         };
-    }, [isTampered, triggerViolation, isActive, lastFocusTime]);
+    }, [isMounted, isActive, isExemptPath, isTampered, triggerViolation]);
 
     // Watermark grid
     const renderWatermarks = () => {
@@ -212,6 +172,8 @@ const SecurityLayer: React.FC = () => {
         }
         return watermarks;
     };
+
+    if (!isMounted) return null;
 
     return (
         <>
@@ -250,7 +212,7 @@ const SecurityLayer: React.FC = () => {
                     fontFamily: 'monospace'
                 }}>
                     User ID: {userData.id}<br />
-                    Timestamp: {new Date().toLocaleString()}
+                    Timestamp: {watermarkTime || 'Initializing...'}
                 </div>
                 <button
                     onClick={() => window.location.reload()}
@@ -268,6 +230,22 @@ const SecurityLayer: React.FC = () => {
                     RESTORE SESSION
                 </button>
             </div>
+
+            {/* Force remove blur for Admin and Profile layouts */}
+            <style dangerouslySetInnerHTML={{
+                __html: `
+                .admin-wrapper, .auth-dash-wrapper, .admin-main, .profile-wrapper, .admin-sidebar, .sidebar {
+                    filter: none !important;
+                    opacity: 1 !important;
+                    pointer-events: auto !important;
+                }
+                body.security-blur .admin-wrapper, 
+                body.security-blur .profile-wrapper,
+                body.security-blur .auth-dash-wrapper {
+                    filter: none !important;
+                    opacity: 1 !important;
+                }
+            `}} />
         </>
     );
 };
